@@ -3034,7 +3034,19 @@ class LogValidationReward(TrainerHookBase):
     def __call__(self, batch: TensorDictBase) -> dict:
         out = None
         if self._count % self.record_interval == 0:
-            with set_exploration_type(self.exploration_type):
+            with (
+                set_exploration_type(self.exploration_type),
+                contextlib.ExitStack() as restore_training,
+            ):
+                # Preserve mixed submodule modes, including when evaluation raises.
+                training_modes = {
+                    submodule: submodule.training
+                    for module in (self.policy_exploration, self.environment)
+                    if isinstance(module, torch.nn.Module)
+                    for submodule in module.modules()
+                }
+                for module, training in training_modes.items():
+                    restore_training.callback(setattr, module, "training", training)
                 if isinstance(self.policy_exploration, torch.nn.Module):
                     self.policy_exploration.eval()
                 self.environment.eval()
@@ -3068,9 +3080,6 @@ class LogValidationReward(TrainerHookBase):
                 if self.record_episodes is not None:
                     td_record = torch.cat(rollouts, dim=0)
                 td_record = split_trajectories(td_record)
-                if isinstance(self.policy_exploration, torch.nn.Module):
-                    self.policy_exploration.train()
-                self.environment.train()
                 self.environment.transform.dump(suffix=self.suffix)
 
                 out = {}

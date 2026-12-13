@@ -1777,6 +1777,51 @@ class TestTrainerCheckpointComponents:
         assert "optimizer" in trainer.checkpoint.components
 
 
+@pytest.mark.parametrize("initial_mode", ["train", "eval", "mixed"])
+@pytest.mark.parametrize("fail_rollout", [False, True])
+def test_recorder_restores_training_modes(initial_mode, fail_rollout):
+    class EvalPolicy(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dropout = nn.Dropout()
+
+        def forward(self, observation):
+            assert not self.training
+            assert not self.dropout.training
+            if fail_rollout:
+                raise RuntimeError("evaluation failed")
+            return torch.ones_like(observation)
+
+    environment = TransformedEnv(
+        CountingEnv(max_steps=2), RewardScaling(loc=1.0, scale=1.0)
+    )
+    policy = TensorDictModule(EvalPolicy(), ["observation"], ["action"])
+    if initial_mode == "eval":
+        policy.eval()
+        environment.eval()
+    elif initial_mode == "mixed":
+        policy.module.dropout.eval()
+        environment.transform.eval()
+    modules = list(policy.modules()) + list(environment.modules())
+    expected = [module.training for module in modules]
+    recorder = LogValidationReward(
+        record_interval=1,
+        record_frames=2,
+        policy_exploration=policy,
+        environment=environment,
+    )
+    try:
+        if fail_rollout:
+            with pytest.raises(RuntimeError, match="evaluation failed"):
+                recorder(None)
+        else:
+            result = recorder(None)
+            assert result["r_evaluation"] == 1.0
+        assert [module.training for module in modules] == expected
+    finally:
+        environment.close()
+
+
 @pytest.mark.parametrize("record_frames", [None, 3, 6])
 @pytest.mark.parametrize("record_episodes", [1, 3])
 @pytest.mark.parametrize("batched", [False, True])
